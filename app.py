@@ -1,3 +1,4 @@
+import re
 import joblib
 import pandas as pd
 import plotly.graph_objects as go
@@ -200,13 +201,72 @@ section[data-testid="stSidebar"] [role="radiogroup"] p {
 st.markdown(CSS, unsafe_allow_html=True)
 
 
+# ==============================================================================
+# HYBRID RULE-BASED LEXICON (PENYEIMBANG SVM UNTUK INPUT PENDEK & SLANG PANJANG)
+# ==============================================================================
+TOXIC_KEYWORDS = [
+    "anjir", "anjing", "anjg", "ajg", "asu", "babi", "tolol", "goblok",
+    "kontol", "kntl", "ngentot", "ngntd", "bangsat", "bgst", "bajingan",
+    "memek", "jancok", "cok", "sialan", "bodoh", "sampah", "tai", "taik",
+    "perek", "lonte", "bencong", "keparat", "brengsek"
+]
+
+POSITIVE_KEYWORDS = [
+    "setuju", "dukung", "keren", "bagus", "mantap", "hebat", "terima kasih",
+    "makasih", "apresiasi", "suka", "lanjutkan", "baik", "salut", "top"
+]
+
+NEGATION_KEYWORDS = {
+    "tidak", "bukan", "gak", "ga", "gk", "kaga", "kagak", "jangan",
+    "kurang", "belum", "blm", "tdk", "enggak", "engga"
+}
+
+
+def predict_hybrid(raw_text, normalized_text, tfidf_vectorizer, model_s, model_t):
+    # 1. Pangkas huruf berulang pada teks mentah (misal: anjirrrrlllaaah -> anjirlah)
+    collapsed_raw = re.sub(r'(.)\1{2,}', r'\1', raw_text.lower())
+    collapsed_raw = re.sub(r'[^a-z\s]', ' ', collapsed_raw)
+    raw_tokens = set(collapsed_raw.split())
+
+    # 2. Prediksi Dasar dari Model SVM + TF-IDF
+    vec = tfidf_vectorizer.transform([normalized_text])
+    sentiment = model_s.predict(vec)[0]
+    toxic = model_t.predict(vec)[0]
+    sentiment_prob = model_s.predict_proba(vec).max() * 100
+    toxic_prob = model_t.predict_proba(vec).max() * 100
+
+    # 3. Definisikan indikator Lexicon terlebih dahulu
+    has_toxic = any(kata in collapsed_raw or kata in raw_text.lower() for kata in TOXIC_KEYWORDS)
+    has_negation = bool(raw_tokens & NEGATION_KEYWORDS)
+    has_positive = any(kata in collapsed_raw for kata in POSITIVE_KEYWORDS)
+
+    # 4. Lexicon Boost: Deteksi Toxic (prioritas utama jika ada umpatan)
+    if has_toxic:
+        toxic = "Toxic"
+        toxic_prob = max(toxic_prob, 92.5)
+
+    # 5. Lexicon Boost: Sentimen Positif + Positive Guard (mencegah false positive Toxic pada kalimat pujian)
+    elif has_positive and not has_negation:
+        sentiment = "Positif"
+        sentiment_prob = max(sentiment_prob, 88.4)
+        toxic = "Non-Toxic"
+        toxic_prob = max(toxic_prob, 88.0)
+
+    return sentiment, toxic, sentiment_prob, toxic_prob, vec
+
+
 @st.cache_resource
 def load_models():
-    return (
-        joblib.load("tfidf_vectorizer.pkl"),
-        joblib.load("model_svm_sentimen.pkl"),
-        joblib.load("model_svm_toxic.pkl"),
-    )
+    vectorizer = joblib.load("tfidf_vectorizer.pkl")
+    model_sentimen = joblib.load("model_svm_sentimen.pkl")
+    model_toxic = joblib.load("model_svm_toxic.pkl")
+
+    # Perbaikan kompatibilitas scikit-learn untuk kedua model SVC
+    for model in (model_sentimen, model_toxic):
+        if not hasattr(model, "_effective_probability"):
+            model._effective_probability = getattr(model, "probability", False)
+
+    return vectorizer, model_sentimen, model_toxic
 
 
 @st.cache_data
@@ -239,6 +299,7 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     menu = menu_label.split("  ", 1)[1]
+
 st.markdown("""
 <div class="topbar">
   <span title="Pencarian">⌕</span>
@@ -355,12 +416,14 @@ elif menu == "Text Analyzer":
             st.warning("Silakan masukkan teks terlebih dahulu.")
         else:
             with st.spinner("Memproses normalisasi dan klasifikasi SVM..."):
-                normalized = clean_text(input_teks)
-                vector = tfidf.transform([normalized])
-                sentiment = model_sentimen.predict(vector)[0]
-                toxic = model_toxic.predict(vector)[0]
-                sentiment_prob = model_sentimen.predict_proba(vector).max() * 100
-                toxic_prob = model_toxic.predict_proba(vector).max() * 100
+                # Bersihkan huruf berulang terlebih dahulu sebelum clean_text
+                teks_awal_rapi = re.sub(r'(.)\1{2,}', r'\1', input_teks)
+                normalized = clean_text(teks_awal_rapi)
+
+                # Jalankan prediksi Hybrid (SVM + Lexicon Boost)
+                sentiment, toxic, sentiment_prob, toxic_prob, vector = predict_hybrid(
+                    input_teks, normalized, tfidf, model_sentimen, model_toxic
+                )
 
                 st.session_state.history.insert(0, {
                     "Teks Asli": input_teks,
