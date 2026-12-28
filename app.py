@@ -251,6 +251,16 @@ def predict_hybrid(raw_text, normalized_text, tfidf_vectorizer, model_s, model_t
         sentiment_prob = max(sentiment_prob, 88.4)
         toxic = "Non-Toxic"
         toxic_prob = max(toxic_prob, 88.0)
+    # 6. Lexicon Boost: Negasi + Kata Positif (misal: "tidak bagus", "ga mantap", "gak setuju" -> Negatif)
+    elif has_positive and has_negation:
+        sentiment = "Negatif"
+        sentiment_prob = max(sentiment_prob, 85.0)
+        toxic = "Non-Toxic"
+        toxic_prob = max(toxic_prob, 88.0)
+    # 7. Ambang Batas (Threshold) Pengaman Toxic:
+    # Jika tidak ada kata kasar, SVM baru boleh memvonis 'Toxic' jika keyakinannya >= 75%
+    if not has_toxic and toxic == "Toxic" and toxic_prob < 75.0:
+        toxic = "Non-Toxic"
 
     return sentiment, toxic, sentiment_prob, toxic_prob, vec
 
